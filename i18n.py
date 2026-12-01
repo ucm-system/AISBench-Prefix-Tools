@@ -637,6 +637,15 @@ TRANSLATIONS = {
             'The Docker container is still running!\n\n  Container: {container}\n  Test task state: {state}\n{work_dir_line}Clean up the remote environment before exiting?\n(Yes: clean up and exit  No: exit and keep the container  Cancel: do not exit)\n(Uncleaned containers can be removed via "Clean residual containers" in step 2 on the next connection)\n\nNote: to run test cases again after cleanup, start over from step 2 (AISBench container deployment);\nif a test task is still running, exiting directly will terminate it abnormally.',
         '  ⚠ 仍有 {count} 个历史容器残留: {listing}\n':
             '  ⚠ {count} historical container(s) remain: {listing}\n',
+        '执行目标:': 'Execution target:',
+        '执行机:': 'Host:',
+        '容器:': 'Container:',
+        '服务:': 'Service:',
+        '未部署': 'not deployed',
+        '未配置': 'not configured',
+        '已切换执行机，上一台执行机的容器/镜像/配置缓存已丢弃，请从步骤2重新部署。':
+            'Execution host switched. Cached container/image/config state from '
+            'the previous host was discarded; deploy again from step 2.',
     }
 }
 

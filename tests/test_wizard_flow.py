@@ -261,6 +261,140 @@ class FakeDeploySSH:
         return True
 
 
+class ExecutionTargetDisplayTests(unittest.TestCase):
+    """连接执行机后, 后续步骤需持续显示执行机/服务/容器; 切换执行机时丢弃旧缓存"""
+
+    @classmethod
+    def setUpClass(cls):
+        # 共用一个App实例, 避免Windows下频繁创建Tk root导致Tcl初始化失败
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls._patcher = mock.patch(
+            "settings_manager.settings_path",
+            return_value=Path(cls._tmp.name) / "settings.json")
+        cls._patcher.start()
+        cls.app = main.WizardApp()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.app.root.destroy()
+        cls._patcher.stop()
+        cls._tmp.cleanup()
+
+    def setUp(self):
+        app = self.app
+        app._connected_identity = None
+        app.docker = None
+        app.config_mgr = None
+        app.deployed = False
+        app.remote_images = []
+        app.remote_tar_path = ""
+        app.config_data = {}
+        app.remote_image_var.set("")
+        app.config_entry_vars["host_ip"].set("")
+        app.config_entry_vars["host_port"].set("")
+        for lbl in app.docker_info_labels.values():
+            lbl.config(text="-")
+        app.docker_log.delete("1.0", tk.END)
+        app.exec_log.delete("1.0", tk.END)
+        app._show_step(0)
+
+    def _fake_ssh(self, host, port=22, user="root"):
+        ssh = mock.Mock()
+        ssh.connected = True
+        ssh.host = host
+        ssh.port = port
+        ssh.username = user
+        return ssh
+
+    def test_target_bar_shows_host_container_and_service(self):
+        app = self.app
+        app.ssh = self._fake_ssh("10.0.0.8", 2222, "bench")
+        docker = mock.Mock()
+        docker.container_name = "aisbench-test-1234"
+        app.docker = docker
+        app.config_entry_vars["host_ip"].set("10.0.0.9")
+        app.config_entry_vars["host_port"].set("8000")
+
+        app._refresh_execution_target_display()
+
+        self.assertIn("bench@10.0.0.8:2222", app.target_host_lbl.cget("text"))
+        self.assertIn("aisbench-test-1234",
+                      app.target_container_lbl.cget("text"))
+        self.assertIn("10.0.0.9:8000", app.target_service_lbl.cget("text"))
+
+    def test_target_bar_defaults_before_deploy_and_config(self):
+        app = self.app
+        app.ssh = self._fake_ssh("10.0.0.8")
+        app.docker = None
+
+        app._refresh_execution_target_display()
+
+        self.assertIn("10.0.0.8", app.target_host_lbl.cget("text"))
+        self.assertIn("未部署", app.target_container_lbl.cget("text"))
+        self.assertIn("未配置", app.target_service_lbl.cget("text"))
+
+    def test_switching_execution_host_discards_previous_cache(self):
+        app = self.app
+        # 模拟旧执行机上的部署/配置/日志状态
+        app._connected_identity = ("10.0.0.1", 22, "root")
+        app.ssh = self._fake_ssh("10.0.0.1")
+        docker = mock.Mock()
+        docker.container_name = "aisbench-test-old"
+        app.docker = docker
+        app.config_mgr = mock.Mock()
+        app.deployed = True
+        app.remote_images = [{"name": "aisbench:v3.1", "id": "aaa",
+                              "created": "1d", "size": "10GB"}]
+        app.remote_tar_path = "/tmp/old.tar"
+        app.config_data = {"HOST_IP": "10.0.0.1"}
+        app.remote_image_var.set("aisbench:v3.1")
+        app.docker_info_labels["container"].config(text="aisbench-test-old")
+        app.docker_log.insert("1.0", "old deploy log\n")
+        app.exec_log.insert("1.0", "old exec log\n")
+        app._show_step(3)
+
+        # 连接到新执行机
+        app.ssh = self._fake_ssh("10.0.0.2", 22, "root")
+        with mock.patch("main.showinfo"):
+            with mock.patch.object(app, "_start_residual_scan"):
+                app._on_connect_result(True, "连接成功: 10.0.0.2:22")
+
+        self.assertEqual(app._connected_identity, ("10.0.0.2", 22, "root"))
+        self.assertIsNone(app.docker)
+        self.assertIsNone(app.config_mgr)
+        self.assertFalse(app.deployed)
+        self.assertEqual(app.remote_images, [])
+        self.assertEqual(app.remote_tar_path, "")
+        self.assertEqual(app.config_data, {})
+        self.assertEqual(app.remote_image_var.get(), "")
+        self.assertEqual(app.docker_info_labels["container"].cget("text"), "-")
+        self.assertEqual(app.docker_log.get("1.0", "end-1c"), "")
+        self.assertEqual(app.exec_log.get("1.0", "end-1c"), "")
+        self.assertEqual(app.current_step, 0)
+        self.assertIn("10.0.0.2", app.target_host_lbl.cget("text"))
+
+    def test_reconnect_same_host_keeps_cache(self):
+        app = self.app
+        app._connected_identity = ("10.0.0.1", 22, "root")
+        app.ssh = self._fake_ssh("10.0.0.1")
+        docker = mock.Mock()
+        docker.container_name = "aisbench-test-same"
+        app.docker = docker
+        app.deployed = True
+        app.docker_info_labels["container"].config(text="aisbench-test-same")
+        app._show_step(3)
+
+        with mock.patch("main.showinfo"):
+            with mock.patch.object(app, "_start_residual_scan"):
+                app._on_connect_result(True, "连接成功: 10.0.0.1:22")
+
+        self.assertIsNotNone(app.docker)
+        self.assertTrue(app.deployed)
+        self.assertEqual(app.current_step, 3)
+        self.assertIn("aisbench-test-same",
+                      app.target_container_lbl.cget("text"))
+
+
 class LiveLogAbnormalTests(unittest.TestCase):
     """执行日志的WARN/ERROR行需要单独提示并可跳转回总日志"""
 

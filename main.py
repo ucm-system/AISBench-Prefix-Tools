@@ -342,6 +342,8 @@ class WizardApp:
         self.remote_tar_path = ""
         self.remote_images = []
         self.deployed = False
+        # 当前已连接的执行机标识(host, port, user); 切换执行机时用于丢弃旧缓存
+        self._connected_identity = None
         self.image_source_var = tk.StringVar(value="existing")
         self.remote_image_var = tk.StringVar()
         # 已有镜像列表关键词筛选(镜像较多时快速定位)
@@ -695,6 +697,7 @@ class WizardApp:
         # ---- 恢复侧边栏/残留容器状态 ----
         if self.ssh.connected:
             self.status_lbl.config(text="● 已连接", fg=COLOR_SUCCESS)
+        self._refresh_execution_target_display()
         if snapshot.get("residual_status"):
             text, color = snapshot["residual_status"]
             self.residual_status_lbl.config(text=text, fg=color)
@@ -719,6 +722,25 @@ class WizardApp:
         self.next_btn = LocalizedTtkButton(nav_frame, text="下一步 >", command=self._next_step,
                                    style="Accent.TButton")
         self.next_btn.pack(side=tk.RIGHT)
+
+        # 执行目标栏: 连接执行机后, 后续步骤持续显示任务所在执行机/服务/容器
+        target_bar = tk.Frame(parent, bg=COLOR_CARD, relief=tk.SOLID, bd=1)
+        target_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 8))
+        LocalizedLabel(target_bar, text="执行目标:", bg=COLOR_CARD,
+                       fg=COLOR_PRIMARY, font=("Segoe UI", 9, "bold")
+                       ).pack(side=tk.LEFT, padx=(12, 4), pady=6)
+        self.target_host_lbl = LocalizedLabel(
+            target_bar, text="执行机: 未连接", bg=COLOR_CARD,
+            fg=COLOR_TEXT_MUTED, font=("Segoe UI", 9))
+        self.target_host_lbl.pack(side=tk.LEFT, padx=4, pady=6)
+        self.target_container_lbl = LocalizedLabel(
+            target_bar, text="容器: 未部署", bg=COLOR_CARD,
+            fg=COLOR_TEXT_MUTED, font=("Segoe UI", 9))
+        self.target_container_lbl.pack(side=tk.LEFT, padx=4, pady=6)
+        self.target_service_lbl = LocalizedLabel(
+            target_bar, text="服务: 未配置", bg=COLOR_CARD,
+            fg=COLOR_TEXT_MUTED, font=("Segoe UI", 9))
+        self.target_service_lbl.pack(side=tk.LEFT, padx=4, pady=6)
 
         # 可滚动内容容器
         scrollbar = tk.Scrollbar(parent, orient=tk.VERTICAL)
@@ -913,6 +935,16 @@ class WizardApp:
         self.conn_status_lbl.config(text="正在连接...", fg=COLOR_WARNING)
 
         def _do_connect():
+            # 切换执行机时先断开旧会话, 避免旧连接残留
+            if getattr(self.ssh, "connected", False):
+                current = (getattr(self.ssh, "host", ""),
+                           getattr(self.ssh, "port", 22),
+                           getattr(self.ssh, "username", ""))
+                if current != (host, port, user) and hasattr(self.ssh, "disconnect"):
+                    try:
+                        self.ssh.disconnect()
+                    except Exception:
+                        pass
             ok, msg = self.ssh.connect(host, port, user, password, key_path)
             self.root.after(0, lambda: self._on_connect_result(ok, msg))
 
@@ -921,7 +953,20 @@ class WizardApp:
     def _on_connect_result(self, ok, msg):
         self.connect_btn.config(state=tk.NORMAL, text="测试连接")
         if ok:
-            self.conn_status_lbl.config(text=msg, fg=COLOR_SUCCESS)
+            identity = (getattr(self.ssh, "host", ""),
+                        getattr(self.ssh, "port", 22),
+                        getattr(self.ssh, "username", ""))
+            previous = getattr(self, "_connected_identity", None)
+            switched = previous is not None and identity != previous
+            if switched:
+                self._discard_previous_execution_target()
+            self._connected_identity = identity
+            self._refresh_execution_target_display()
+            if switched:
+                msg = (msg + "\n\n"
+                       + tr("已切换执行机，上一台执行机的容器/镜像/配置缓存已丢弃，"
+                            "请从步骤2重新部署。"))
+            self.conn_status_lbl.config(text=msg.split("\n")[0], fg=COLOR_SUCCESS)
             self.status_lbl.config(text="● 已连接", fg=COLOR_SUCCESS)
             showinfo("成功", msg)
             # 连接成功后自动扫描上次退出可能遗留的容器
@@ -929,6 +974,83 @@ class WizardApp:
         else:
             self.conn_status_lbl.config(text=msg, fg=COLOR_ERROR)
             showerror("连接失败", msg)
+
+    def _refresh_execution_target_display(self):
+        """刷新执行目标栏: 显示当前任务所在的执行机/容器/服务"""
+        if not hasattr(self, "target_host_lbl"):
+            return
+
+        # 执行机 (SSH目标)
+        if getattr(self.ssh, "connected", False) and getattr(self.ssh, "host", ""):
+            host_text = (f"{getattr(self.ssh, 'username', '')}@"
+                         f"{self.ssh.host}:{getattr(self.ssh, 'port', '')}")
+            self.target_host_lbl.config(
+                text=f"{tr('执行机:')} {host_text}", fg=COLOR_TEXT)
+        else:
+            self.target_host_lbl.config(
+                text=f"{tr('执行机:')} {tr('未连接')}", fg=COLOR_TEXT_MUTED)
+
+        # 容器 (部署在当前执行机上)
+        container_name = (getattr(self.docker, "container_name", None)
+                          if self.docker else None)
+        if container_name:
+            self.target_container_lbl.config(
+                text=f"{tr('容器:')} {container_name}", fg=COLOR_TEXT)
+        else:
+            self.target_container_lbl.config(
+                text=f"{tr('容器:')} {tr('未部署')}", fg=COLOR_TEXT_MUTED)
+
+        # 服务 (步骤3配置的vLLM模型服务)
+        service_text = ""
+        if hasattr(self, "config_entry_vars"):
+            service_ip = self.config_entry_vars["host_ip"].get().strip()
+            service_port = self.config_entry_vars["host_port"].get().strip()
+            if service_ip or service_port:
+                service_text = ":".join(p for p in (service_ip, service_port) if p)
+        if service_text:
+            self.target_service_lbl.config(
+                text=f"{tr('服务:')} {service_text}", fg=COLOR_TEXT)
+        else:
+            self.target_service_lbl.config(
+                text=f"{tr('服务:')} {tr('未配置')}", fg=COLOR_TEXT_MUTED)
+
+    def _discard_previous_execution_target(self):
+        """切换执行机后丢弃上一台执行机的缓存信息(容器/镜像/配置/日志状态)"""
+        self.docker = None
+        self.config_mgr = None
+        self.deployed = False
+        self.remote_images = []
+        self.remote_tar_path = ""
+        self.config_data = {}
+
+        if hasattr(self, "remote_image_var"):
+            self.remote_image_var.set("")
+        if hasattr(self, "remote_image_combo"):
+            self.remote_image_combo.config(values=[])
+        if hasattr(self, "image_list_status"):
+            self.image_list_status.config(
+                text=tr("尚未查询"), fg=COLOR_TEXT_MUTED)
+        if hasattr(self, "docker_info_labels"):
+            for lbl in self.docker_info_labels.values():
+                lbl.config(text="-")
+        if hasattr(self, "residual_status_lbl"):
+            self.residual_status_lbl.config(text=tr("未扫描"),
+                                            fg=COLOR_TEXT_MUTED)
+        if hasattr(self, "docker_log"):
+            self.docker_log.delete("1.0", tk.END)
+        if hasattr(self, "exec_log"):
+            self.exec_log.delete("1.0", tk.END)
+        if hasattr(self, "exec_abnormal_tree"):
+            self._clear_exec_abnormal_entries()
+        if hasattr(self, "config_status_lbl"):
+            self.config_status_lbl.config(text="")
+        if hasattr(self, "cleanup_btn"):
+            self.cleanup_btn.config(state=tk.DISABLED)
+
+        # 新执行机需要重新部署, 回到步骤1(SSH连接)重新走流程
+        self.current_step = 0
+        self._show_step(0)
+        self._refresh_execution_target_display()
 
     # ============================================================
     #  Step 1: AISBench容器部署
@@ -2175,6 +2297,7 @@ class WizardApp:
         # 初始化ConfigManager
         self.config_mgr = ConfigManager(self.docker)
         self.deployed = True
+        self.root.after(0, self._refresh_execution_target_display)
 
         # 设置DATASET_PATH
         self.dataset_path_var.set(self.docker.code_mount_path)
@@ -2238,6 +2361,11 @@ class WizardApp:
 
             entry = tk.Entry(form, textvariable=var, width=1, font=("Segoe UI", 9))
             entry.grid(row=i, column=1, padx=16, pady=6, sticky=tk.EW)
+
+        # 服务地址变化时同步顶部执行目标栏的服务显示
+        for key in ("host_ip", "host_port"):
+            self.config_entry_vars[key].trace_add(
+                "write", lambda *_a: self._refresh_execution_target_display())
 
         form.columnconfigure(1, weight=1)
 
@@ -3843,6 +3971,7 @@ class WizardApp:
 
             def _restore_cleanup():
                 self.cleanup_btn.config(state=tk.DISABLED, text="清理环境")
+                self._refresh_execution_target_display()
                 if getattr(self, '_exit_after_cleanup', False):
                     self.ssh.disconnect()
                     self.root.destroy()
@@ -3897,6 +4026,7 @@ class WizardApp:
             self.next_btn.config(text="下一步 >", command=self._next_step)
 
         # 步骤特定的刷新
+        self._refresh_execution_target_display()
         if step == 1 and self.ssh.connected and not self.remote_images:
             self._refresh_remote_images()
         if step == 2:

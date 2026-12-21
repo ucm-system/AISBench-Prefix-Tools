@@ -373,6 +373,9 @@ TRANSLATIONS = {
             'Drag the table or use the mouse wheel / Shift+mouse wheel to pan vertically and horizontally',
         '匹配': 'Match',
         '精确': 'Exact',
+        '容差': 'Tolerance',
+        '输入': 'Input',
+        '输入(容差)': 'Input (tolerance)',
         '已对比 {cases} 个用例 × {metrics} 个指标':
             'Compared {cases} case(s) × {metrics} metric(s)',
         'TTFT平均': 'TTFT average',

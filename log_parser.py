@@ -241,6 +241,13 @@ def parse_single_log(log_file: str) -> Optional[Dict]:
     result = {}
     result.update(basic_params)
     result.update(json_result)
+    # 配置的输入/输出长度优先于 AISBench 统计值: AISBench 统计的是实测平均长度,
+    # 相同配置的多次运行之间存在浮动; 而结果对比依赖 input_len/output_len 匹配
+    # 用例, 因此这两个字段以日志开头的配置值为准。
+    # 日志中没有对应配置参数时, 仍回退使用 AISBench 统计值。
+    result.update({key: basic_params[key]
+                   for key in ("input_len", "output_len")
+                   if key in basic_params})
     result.update(perf_result)
     result['hbm_hit_rate'] = hbm_hit_rate
     result['external_hit_rate'] = external_hit_rate

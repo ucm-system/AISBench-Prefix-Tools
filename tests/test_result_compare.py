@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """结果对比功能测试: 自定义标注 + 单文件HTML报告导出"""
 import csv
 import os
@@ -13,8 +13,11 @@ import re
 
 import result_compare
 import i18n
-from result_compare import (ResultCompareDialog, render_chart_png,
-                            sanitize_name, load_result_csv)
+from result_compare import (MATCH_EXACT, MATCH_INPUT, MATCH_INPUT_TOLERANCE,
+                            MATCH_TOLERANCE, ResultCompareDialog,
+                            lengths_within_tolerance, match_case_rows,
+                            render_chart_png, sanitize_name,
+                            load_result_csv)
 from log_parser import CSV_FIELDS
 
 
@@ -219,6 +222,118 @@ class ResultCompareDialogTests(unittest.TestCase):
         self.assertIn("基线v1", captured["name"])
         self.assertIn("优化后v2", captured["name"])
         self.assertTrue((self.dir / captured["name"]).exists())
+
+    def test_tolerance_match_is_labelled_in_ui_and_table(self):
+        # 旧版 CSV 记录 AISBench 统计长度(存在浮动), 新版 CSV 记录配置长度
+        old_csv = self.dir / "results_old.csv"
+        new_csv = self.dir / "results_new.csv"
+        _write_csv(old_csv, [
+            (65540, 511, "4523.1", "12.3", "312.5", "8.5", "92.3", "91.8")])
+        _write_csv(new_csv, [
+            (65536, 512, "3612.4", "11.8", "389.7", "10.4", "95.8", "95.2")])
+
+        previous_language = i18n.get_language()
+        i18n.set_language("zh")
+        try:
+            self.dialog.file_a_var.set(str(old_csv))
+            self.dialog.file_b_var.set(str(new_csv))
+            self.dialog._load_data()
+            self.dialog._do_compare()
+        finally:
+            i18n.set_language(previous_language)
+
+        self.assertIn("容差 1", self.dialog.load_status_lbl.cget("text"))
+
+        labels = [child.cget("text")
+                  for child in self.dialog.cases_inner.winfo_children()]
+        self.assertEqual(len(labels), 1)
+        self.assertIn("输入 A:65540 B:64K", labels[0])
+        self.assertIn("输出 A:511 B:512", labels[0])
+        self.assertIn("[容差]", labels[0])
+
+        tree = self.dialog.compare_tree
+        row = tree.item(tree.get_children()[0])["values"]
+        self.assertEqual(list(row[:3]), ["容差", "65540/64K", "511/512"])
+
+
+def _length_row(input_len, output_len, req=100, max_cc=10):
+    return {"input_len": input_len, "output_len": output_len,
+            "total_req": req, "max_cc": max_cc}
+
+
+class MatchCaseRowsToleranceTests(unittest.TestCase):
+    """长度容差匹配: 兼容 AISBench 统计长度在多次运行之间的浮动"""
+
+    def test_fluctuating_lengths_match_within_tolerance(self):
+        matches, unmatched_a, unmatched_b = match_case_rows(
+            [_length_row(65540, 511), _length_row(32771, 1023)],
+            [_length_row(65536, 512), _length_row(32768, 1024)])
+        self.assertEqual([match["kind"] for match in matches],
+                         [MATCH_TOLERANCE, MATCH_TOLERANCE])
+        self.assertEqual((unmatched_a, unmatched_b), (0, 0))
+        # 结果按 A 侧输入长度排序
+        self.assertEqual(matches[0]["row_a"]["input_len"], 32771)
+
+    def test_exact_match_wins_over_tolerance(self):
+        rows_a = [_length_row(65536, 512), _length_row(65540, 512)]
+        matches, unmatched_a, unmatched_b = match_case_rows(
+            rows_a, [_length_row(65536, 512)])
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["kind"], MATCH_EXACT)
+        self.assertIs(matches[0]["row_a"], rows_a[0])
+        self.assertEqual((unmatched_a, unmatched_b), (1, 0))
+
+    def test_closest_candidate_is_paired_first(self):
+        rows_a = [_length_row(65000, 512), _length_row(65536, 512)]
+        matches, unmatched_a, _ = match_case_rows(
+            rows_a, [_length_row(65539, 512)])
+        self.assertEqual(len(matches), 1)
+        self.assertIs(matches[0]["row_a"], rows_a[1])
+        self.assertEqual(matches[0]["kind"], MATCH_TOLERANCE)
+        self.assertEqual(unmatched_a, 1)
+
+    def test_different_sizes_are_never_merged(self):
+        matches, unmatched_a, unmatched_b = match_case_rows(
+            [_length_row(16384, 512), _length_row(65536, 512)],
+            [_length_row(32768, 512)])
+        self.assertEqual(matches, [])
+        self.assertEqual((unmatched_a, unmatched_b), (2, 1))
+
+    def test_output_mismatch_falls_back_to_input_tolerance(self):
+        matches, _, _ = match_case_rows(
+            [_length_row(65536, 512)], [_length_row(65540, 300)])
+        self.assertEqual([match["kind"] for match in matches],
+                         [MATCH_INPUT_TOLERANCE])
+
+    def test_input_only_exact_match_is_kept(self):
+        matches, _, _ = match_case_rows(
+            [_length_row(65536, 512)], [_length_row(65536, 1024)])
+        self.assertEqual([match["kind"] for match in matches], [MATCH_INPUT])
+
+    def test_pair_match_precedes_input_only_match(self):
+        """输入+输出都接近的候选, 应优先于仅输入长度相同的候选。"""
+        rows_b = [_length_row(65536, 1024), _length_row(65540, 511)]
+        matches, _, unmatched_b = match_case_rows(
+            [_length_row(65536, 512)], rows_b)
+        self.assertEqual(len(matches), 1)
+        self.assertIs(matches[0]["row_b"], rows_b[1])
+        self.assertEqual(matches[0]["kind"], MATCH_TOLERANCE)
+        self.assertEqual(unmatched_b, 1)
+
+    def test_length_tolerance_boundaries(self):
+        # 相对容差 1% (65536 + 661 仍在一倍上限内, 662 超出)
+        self.assertTrue(lengths_within_tolerance(65536, 65536 + 661))
+        self.assertFalse(lengths_within_tolerance(65536, 65536 + 662))
+        # 小长度使用绝对下限 32 tokens
+        self.assertTrue(lengths_within_tolerance(100, 132))
+        self.assertFalse(lengths_within_tolerance(100, 133))
+        self.assertFalse(lengths_within_tolerance(None, 100))
+
+    def test_chart_label_marks_different_lengths(self):
+        label = ResultCompareDialog._chart_label({
+            "row_a": _length_row(65536, 512),
+            "row_b": _length_row(65540, 511)})
+        self.assertTrue(label.startswith("64K↔65540 512↔511\n"), label)
 
 
 class RenderChartPngTests(unittest.TestCase):

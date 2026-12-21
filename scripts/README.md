@@ -100,6 +100,8 @@ CSV 包含以下字段：
 | 延迟 | TTFT_avg/min/max, TPOT_avg/min/max, E2EL_avg/min/max |
 | 吞吐量 | output_throughput, E2E_throughput, qps, input_token_throughput, prefill_token_throughput |
 
+其中 `input_len`、`output_len` 取日志开头记录的配置值；日志中没有配置参数时，使用 AISBench 统计的平均长度。
+
 ### 提取逻辑
 
 1. 在日志中定位「全量数据集测试」标记

@@ -340,7 +340,8 @@ footer { text-align: center; color: var(--muted); font-size: 13px; padding: 30px
   <h3>9.1 匹配规则</h3>
   <ol>
     <li>优先按输入长度和输出长度精确匹配。</li>
-    <li>未匹配的剩余用例回退为仅按输入长度匹配，并标注匹配方式。</li>
+    <li>未匹配的剩余用例按长度容差匹配（长度的 1%，且不少于 32 tokens；存在多个候选时取差值最小的一对），用于兼容 AISBench 统计长度在多次运行之间的浮动。</li>
+    <li>仍未匹配的用例回退为仅按输入长度匹配，并标注匹配方式（精确 / 容差 / 输入 / 输入(容差)）。</li>
     <li>匹配列表同时展示两侧请求数和 Max_CC，避免误把测试条件差异当成性能差异。</li>
   </ol>
   <h3>9.2 指标体系</h3>
@@ -383,6 +384,7 @@ input_token_throughput
 prefill_token_throughput
 qps
 qpm</code></pre>
+  <p><code>input_len</code>、<code>output_len</code> 记录测试用例配置的输入、输出长度（取自日志开头的配置参数），保证相同配置的多次运行可以按长度匹配。AISBench 统计的平均长度在相同配置的多次运行之间存在浮动，不作为用例标识。</p>
   <h3>10.2 数据流</h3>
   <div class="flow">
     <span class="node">远程日志</span><span class="arrow">→</span>

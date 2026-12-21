@@ -1,7 +1,8 @@
 """
 结果对比分析 - 加载两个测试结果目录, 按输入规模匹配测试用例并对比指标:
 1. 数据源: 目录内 results_*.csv / *.csv, 无CSV时回退解析 test_*.log
-2. 匹配: 先按(输入长度,输出长度)精确匹配, 剩余按输入长度回退匹配
+2. 匹配: 先按(输入长度,输出长度)精确匹配; 未匹配的行按长度容差匹配
+   (兼容 AISBench 统计长度的浮动), 仍未匹配的回退按输入长度匹配
 3. 输出: 差异表格(A/B/Δ/Δ%) + 每指标分组柱状图(原生Canvas),
    支持导出CSV和单个自包含HTML报告(差异表格+全部图表);
    A/B可自定义标注(默认取文件名)
@@ -325,6 +326,52 @@ def _sort_key(key: Tuple[Optional[int], Optional[int]]):
             key[1] if key[1] is not None else 0)
 
 
+# 匹配方式
+MATCH_EXACT = "exact"                      # 输入+输出长度完全一致
+MATCH_TOLERANCE = "tolerance"              # 输入+输出长度均在容差内
+MATCH_INPUT = "input"                      # 仅输入长度一致(输出不同)
+MATCH_INPUT_TOLERANCE = "input_tolerance"  # 仅输入长度在容差内
+
+MATCH_LABELS = {
+    MATCH_EXACT: "精确",
+    MATCH_TOLERANCE: "容差",
+    MATCH_INPUT: "输入",
+    MATCH_INPUT_TOLERANCE: "输入(容差)",
+}
+
+# 长度匹配容差: 旧版本 CSV 的 input_len/output_len 直接记录 AISBench 统计的平均长度,
+# 相对配置值存在少量浮动; 差值不超过 max(绝对下限, 相对比例) 时视为同一规模。
+LENGTH_TOLERANCE_ABS = 32    # tokens, 保证小长度场景也有足够的容差
+LENGTH_TOLERANCE_REL = 0.01  # 输入/输出长度的 1%
+
+
+def lengths_within_tolerance(a: Optional[int], b: Optional[int]) -> bool:
+    """两个长度是否在匹配容差内 (任一缺失视为不匹配)。"""
+    if a is None or b is None:
+        return False
+    limit = max(LENGTH_TOLERANCE_ABS, LENGTH_TOLERANCE_REL * max(abs(a), abs(b)))
+    return abs(a - b) <= limit
+
+
+def _relative_gap(a: int, b: int) -> float:
+    """两个长度的相对差值 (0 表示完全一致)。"""
+    return abs(a - b) / max(abs(a), abs(b), 1)
+
+
+def _match_gap(key_a: Tuple[Optional[int], Optional[int]],
+               key_b: Tuple[Optional[int], Optional[int]],
+               require_output: bool) -> Optional[float]:
+    """容差匹配的差值: 不满足容差返回None; 满足时返回相对差值(越小越接近)。"""
+    if not lengths_within_tolerance(key_a[0], key_b[0]):
+        return None
+    gap = _relative_gap(key_a[0], key_b[0])
+    if require_output:
+        if not lengths_within_tolerance(key_a[1], key_b[1]):
+            return None
+        gap = max(gap, _relative_gap(key_a[1], key_b[1]))
+    return gap
+
+
 def format_len(value) -> str:
     """8192 -> 8K, 1048576 -> 1M"""
     num = _to_float(value)
@@ -383,23 +430,32 @@ def load_result_csv(file_path: str) -> Tuple[List[Dict], Optional[str]]:
 def match_case_rows(rows_a: List[Dict], rows_b: List[Dict]):
     """匹配两组结果行
 
-    第一轮按(input_len, output_len)精确匹配;
-    未匹配的行回退按input_len匹配(标注为输入匹配)。
+    依次执行四轮匹配, 已匹配的行不再参与后续轮次:
+    1. 按(input_len, output_len)精确匹配;
+    2. 输入+输出长度均在容差内(相对差值最小者优先);
+    3. 回退按input_len精确匹配;
+    4. 回退按input_len容差匹配(相对差值最小者优先)。
     返回 (matches, unmatched_a, unmatched_b),
-    match = {'row_a':..., 'row_b':..., 'exact': bool}
+    match = {'row_a':..., 'row_b':..., 'kind': 匹配方式}
     """
     matches = []
     used_b = [False] * len(rows_b)
     matched_a = [False] * len(rows_a)
 
+    def pair(i: int, j: int, kind: str):
+        matches.append({"row_a": rows_a[i], "row_b": rows_b[j], "kind": kind})
+        used_b[j] = True
+        matched_a[i] = True
+
     for i, row_a in enumerate(rows_a):
         key_a = _case_key(row_a)
         for j, row_b in enumerate(rows_b):
             if not used_b[j] and _case_key(row_b) == key_a:
-                matches.append({"row_a": row_a, "row_b": row_b, "exact": True})
-                used_b[j] = True
-                matched_a[i] = True
+                pair(i, j, MATCH_EXACT)
                 break
+
+    _pair_closest(rows_a, rows_b, matched_a, used_b, pair,
+                  MATCH_TOLERANCE, require_output=True)
 
     for i, row_a in enumerate(rows_a):
         if matched_a[i]:
@@ -407,15 +463,38 @@ def match_case_rows(rows_a: List[Dict], rows_b: List[Dict]):
         input_a = _case_key(row_a)[0]
         for j, row_b in enumerate(rows_b):
             if not used_b[j] and _case_key(row_b)[0] == input_a:
-                matches.append({"row_a": row_a, "row_b": row_b, "exact": False})
-                used_b[j] = True
-                matched_a[i] = True
+                pair(i, j, MATCH_INPUT)
                 break
+
+    _pair_closest(rows_a, rows_b, matched_a, used_b, pair,
+                  MATCH_INPUT_TOLERANCE, require_output=False)
 
     matches.sort(key=lambda m: _sort_key(_case_key(m["row_a"])))
     unmatched_a = sum(1 for flag in matched_a if not flag)
     unmatched_b = sum(1 for flag in used_b if not flag)
     return matches, unmatched_a, unmatched_b
+
+
+def _pair_closest(rows_a: List[Dict], rows_b: List[Dict],
+                  matched_a: List[bool], used_b: List[bool],
+                  pair, kind: str, require_output: bool) -> None:
+    """容差匹配: 在全部候选对中按相对差值从小到大依次配对, 避免就近误配。"""
+    candidates = []
+    for i, row_a in enumerate(rows_a):
+        if matched_a[i]:
+            continue
+        key_a = _case_key(row_a)
+        for j, row_b in enumerate(rows_b):
+            if used_b[j]:
+                continue
+            gap = _match_gap(key_a, _case_key(row_b), require_output)
+            if gap is not None:
+                candidates.append((gap, i, j))
+    candidates.sort()
+    for _gap, i, j in candidates:
+        if matched_a[i] or used_b[j]:
+            continue
+        pair(i, j, kind)
 
 
 def compute_comparison(match: Dict, field: str) -> Dict:
@@ -943,11 +1022,14 @@ class ResultCompareDialog:
                                                                  self.rows_b)
         self._populate_matches()
 
-        exact_count = sum(1 for m in self.matches if m["exact"])
-        input_only = len(self.matches) - exact_count
+        exact_count = sum(1 for m in self.matches
+                          if m["kind"] == MATCH_EXACT)
+        tolerance_count = sum(1 for m in self.matches
+                              if m["kind"] == MATCH_TOLERANCE)
+        input_only = len(self.matches) - exact_count - tolerance_count
         summary = (f"A: {len(self.rows_a)}条  B: {len(self.rows_b)}条  |  "
                    f"匹配 {len(self.matches)} 对 (精确 {exact_count} / "
-                   f"输入 {input_only})")
+                   f"容差 {tolerance_count} / 输入 {input_only})")
         if unmatched_a or unmatched_b:
             summary += f"  |  未匹配: A余 {unmatched_a}, B余 {unmatched_b}"
         self._set_load_status(summary, COLOR_SUCCESS if self.matches
@@ -968,14 +1050,16 @@ class ResultCompareDialog:
             var = tk.BooleanVar(value=True)
             self.match_vars.append(var)
 
-            match_text = "精确" if match["exact"] else "输入"
-            output_text = (format_len(key_a[1]) if match["exact"]
+            match_text = tr(MATCH_LABELS[match["kind"]])
+            input_text = (format_len(key_a[0]) if key_a[0] == key_b[0]
+                          else f"A:{format_len(key_a[0])} B:{format_len(key_b[0])}")
+            output_text = (format_len(key_a[1]) if key_a[1] == key_b[1]
                            else f"A:{format_len(key_a[1])} B:{format_len(key_b[1])}")
             req_a = format_value(match["row_a"].get("total_req"), 0)
             req_b = format_value(match["row_b"].get("total_req"), 0)
             cc_a = format_value(match["row_a"].get("max_cc"), 0)
             cc_b = format_value(match["row_b"].get("max_cc"), 0)
-            label = (f"{index}. 输入 {format_len(key_a[0])}  输出 {output_text}"
+            label = (f"{index}. 输入 {input_text}  输出 {output_text}"
                      f"  [{match_text}]  req {req_a}/{req_b}"
                      f"  max_cc {cc_a}/{cc_b}")
             LocalizedCheckbutton(self.cases_inner, text=label, variable=var,
@@ -1069,12 +1153,11 @@ class ResultCompareDialog:
         for match in selected_matches:
             key_a = _case_key(match["row_a"])
             key_b = _case_key(match["row_b"])
-            values = [tr("精确") if match["exact"] else tr("输入"),
-                      format_len(key_a[0])]
-            if match["exact"]:
-                values.append(format_len(key_a[1]))
-            else:
-                values.append(f"{format_len(key_a[1])}/{format_len(key_b[1])}")
+            input_text = (format_len(key_a[0]) if key_a[0] == key_b[0]
+                          else f"{format_len(key_a[0])}/{format_len(key_b[0])}")
+            output_text = (format_len(key_a[1]) if key_a[1] == key_b[1]
+                           else f"{format_len(key_a[1])}/{format_len(key_b[1])}")
+            values = [tr(MATCH_LABELS[match["kind"]]), input_text, output_text]
             req_a = format_value(match["row_a"].get("total_req"), 0)
             req_b = format_value(match["row_b"].get("total_req"), 0)
             cc_a = format_value(match["row_a"].get("max_cc"), 0)
@@ -1179,11 +1262,13 @@ class ResultCompareDialog:
         """柱状图横坐标: 输入/输出 + 请求数 + Max_CC (两侧不同用 A↔B 标注)"""
         row_a = match["row_a"]
         row_b = match["row_b"]
-        input_len = format_len(row_a.get("input_len"))
+        in_a = format_len(row_a.get("input_len"))
+        in_b = format_len(row_b.get("input_len"))
+        input_text = in_a if in_a == in_b else f"{in_a}↔{in_b}"
         out_a = format_len(row_a.get("output_len"))
         out_b = format_len(row_b.get("output_len"))
-        line1 = (f"{input_len}/{out_a}" if out_a == out_b
-                 else f"{input_len} {out_a}↔{out_b}")
+        line1 = (f"{input_text}/{out_a}" if out_a == out_b
+                 else f"{input_text} {out_a}↔{out_b}")
 
         req_a = format_value(row_a.get("total_req"), 0)
         req_b = format_value(row_b.get("total_req"), 0)

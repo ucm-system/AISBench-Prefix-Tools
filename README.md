@@ -256,7 +256,7 @@ python3 aisbench_test.py \
 
 - **格式校验**：表头字段必须与工具生成的 CSV 格式完全一致，缺少/多余字段会明确提示
 - **自定义标注**：选择 CSV 后自动用文件名填充 A/B 标注，可直接改成“基线 v1”“优化后 v2”等业务名称；图例与导出文件名使用标注，重新选择文件不会覆盖已手工修改的标注
-- **用例匹配**：先按（输入长度 + 输出长度）精确匹配，剩余用例回退按输入长度匹配（标注匹配方式）；匹配列表同时展示两侧请求数与 Max_CC；勾选参与对比的用例
+- **用例匹配**：先按（输入长度 + 输出长度）精确匹配；未匹配的用例在长度容差内（长度的 1%，且不少于 32 tokens）再次匹配，用于兼容 AISBench 统计长度在多次运行之间的浮动；仍未匹配的回退按输入长度匹配。界面标注匹配方式（精确 / 容差 / 输入 / 输入(容差)），两侧长度不同时同时展示 A/B 的值；匹配列表同时展示两侧请求数与 Max_CC；勾选参与对比的用例
 - **指标选择**：21 个指标按 TTFT / TPOT / E2E 延迟 / 吞吐 / 命中率分组勾选，默认选中常用 6 项
 - **差异表格**：Req A/B、Max_CC A/B 两列 + 每个指标 4 列（A 值 / B 值 / Δ = B−A / Δ%）；窗口可最大化/全屏，表格支持鼠标拖拽、滚轮纵向滚动和 Shift+滚轮横向滚动
 - **柱状对比图**：每个指标自动绘制分组柱状图（A 蓝 / B 橙，自定义标注为图例），横坐标展示 输入/输出/请求数/Max_CC（两侧不同以 A↔B 标注），随窗口宽度自适应
@@ -299,6 +299,8 @@ python log_parser.py
 ```
 
 CSV 包含字段：input_len, output_len, total_req, max_cc, cc, hbm_hit_rate, external_hit_rate, TTFT_avg/min/max/P90, TPOT_avg/min/max/SLO_P90, E2E_time, E2EL_avg/min/max/P90, output_throughput, E2E_throughput, input_token_throughput, prefill_token_throughput, qps, qpm。
+
+其中 `input_len`、`output_len` 记录测试用例配置的输入、输出长度。旧版本生成的 CSV 记录的是 AISBench 统计的平均长度，相同配置的多次运行之间存在浮动；结果对比会按长度容差匹配这类 CSV。
 
 ---
 

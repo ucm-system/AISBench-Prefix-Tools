@@ -218,14 +218,17 @@ class DockerManager:
                              container=container_name))
             self.remove_container(container_name)
 
+        # Older nerdctl versions reject -i together with -d.
+        run_flags, process = ("-itd", "python3") if self.cli == "docker" else (
+            "-d", "python3 -c " + shlex.quote("import threading; threading.Event().wait()"))
         cmd = (
-            f"{self.cli} run -itd "
+            f"{self.cli} run {run_flags} "
             f"--name {container_name} "
             f"--shm-size=1g "
             f"--net=host "
             f"--label {self.MANAGED_LABEL} "
             f"-v {shlex.quote(model_path + ':' + model_path)} "
-            f"{shlex.quote(image_name)} python3"
+            f"{shlex.quote(image_name)} {process}"
         )
 
         if callback:

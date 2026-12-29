@@ -33,16 +33,15 @@ class RuntimeSelector(tk.Frame):
         self.backend_combo.pack(anchor=tk.W)
         self.options = tk.Frame(self, bg=background)
         fields = (
-            ("Socket（可选）", self.address, "containerd 服务的连接路径。留空使用默认连接。"),
-            ("Namespace（可选）", self.namespace, "镜像和容器所在的命名空间。留空使用默认命名空间。"),
+            ("Socket（可选）", self.address, "containerd 服务的连接路径，留空使用默认连接"),
+            ("Namespace（可选）", self.namespace, "镜像和容器所在的命名空间，留空使用默认值"),
         )
         for row, (label, var, hint) in enumerate(fields):
             LocalizedLabel(self.options, text=label, bg=background).grid(
                 row=row * 2, column=0, sticky=tk.W, pady=(5, 0))
             tk.Entry(self.options, textvariable=var, width=25).grid(
                 row=row * 2, column=1, sticky=tk.W, padx=(6, 0), pady=(5, 0))
-            LocalizedLabel(self.options, text=hint, bg=background, justify=tk.LEFT,
-                           wraplength=285).grid(
+            LocalizedLabel(self.options, text=hint, bg=background, justify=tk.LEFT).grid(
                 row=row * 2 + 1, column=0, columnspan=2, sticky=tk.W)
         self.backend.trace_add("write", self._show_options)
 

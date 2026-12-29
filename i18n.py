@@ -17,10 +17,10 @@ TRANSLATIONS = {
     "en": {
         "Socket（可选）": "Socket (optional)",
         "Namespace（可选）": "Namespace (optional)",
-        "containerd 服务的连接路径。留空使用默认连接。":
-            "Path to the containerd socket. Leave blank to use the default connection.",
-        "镜像和容器所在的命名空间。留空使用默认命名空间。":
-            "Namespace for images and containers. Leave blank to use the default namespace.",
+        "containerd 服务的连接路径，留空使用默认连接":
+            "Path to the containerd socket, or leave blank to use the default.",
+        "镜像和容器所在的命名空间，留空使用默认值":
+            "Namespace for images and containers, or leave blank to use the default.",
         "容器运行时": "Container runtime",
         "SSH连接": "SSH Connection",
         "AISBench容器部署": "AISBench container deployment",

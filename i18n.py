@@ -15,6 +15,9 @@ CURRENT_LANGUAGE = "zh"
 
 TRANSLATIONS = {
     "en": {
+        "Socket（可选）": "Socket (optional)",
+        "Namespace（可选）": "Namespace (optional)",
+        "使用默认配置时，两项留空即可": "Leave both blank to use defaults.",
         "容器运行时": "Container runtime",
         "SSH连接": "SSH Connection",
         "AISBench容器部署": "AISBench container deployment",

@@ -29,9 +29,12 @@ class RuntimeSelector(tk.Frame):
                                values=("docker", "nerdctl"), width=9)
         backend.pack(side=tk.LEFT)
         self.options = tk.Frame(self, bg=background)
-        for label, var in (("Socket", self.address), ("Namespace", self.namespace)):
+        for label, var in (("Socket（可选）", self.address),
+                           ("Namespace（可选）", self.namespace)):
             LocalizedLabel(self.options, text=label, bg=background).pack(side=tk.LEFT, padx=4)
-            tk.Entry(self.options, textvariable=var, width=17).pack(side=tk.LEFT)
+            tk.Entry(self.options, textvariable=var, width=15).pack(side=tk.LEFT)
+        LocalizedLabel(self.options, text="使用默认配置时，两项留空即可",
+                       bg=background, wraplength=165, justify=tk.LEFT).pack(side=tk.LEFT, padx=(8, 0))
         self.backend.trace_add("write", self._show_options)
 
     def _show_options(self, *_):

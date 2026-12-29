@@ -12,6 +12,7 @@ from tkinter import ttk, filedialog, messagebox, scrolledtext
 from i18n import LocalizedButton, LocalizedCheckbutton, LocalizedLabel, LocalizedLabelFrame, LocalizedRadiobutton, showinfo, showerror, showwarning, tr, trf
 from typing import Optional, List, Tuple, Callable
 
+from runtime_selector import RuntimeSelector
 from ssh_manager import SSHManager
 
 
@@ -155,6 +156,8 @@ class RemoteLogBrowser:
 
         conn_row = tk.Frame(self.other_frame, bg=COLOR_CARD)
         conn_row.pack(fill=tk.X, padx=10, pady=(2, 6))
+        self.runtime_selector = RuntimeSelector(conn_row, self.other_vars, COLOR_CARD)
+        self.runtime_selector.pack(side=tk.LEFT, padx=4)
         self.connect_btn = LocalizedButton(conn_row, text=tr("连接"), font=("Segoe UI", 8, "bold"),
                                      relief=tk.FLAT, bg=COLOR_PRIMARY, fg="white",
                                      padx=14, command=self._connect_other)
@@ -173,7 +176,7 @@ class RemoteLogBrowser:
         radio_row.pack(fill=tk.X, padx=10, pady=(6, 2))
         for text, value in ((tr("宿主机文件"), "host"),
                             (tr("容器内文件"), "container"),
-                            (tr("容器日志(docker logs)"), "docker_logs")):
+                            (tr("容器标准输出日志"), "docker_logs")):
             LocalizedRadiobutton(radio_row, text=text, variable=self.source_var,
                            value=value, command=self._on_source_change,
                            bg=COLOR_CARD, font=("Segoe UI", 9)).pack(side=tk.LEFT,
@@ -330,8 +333,11 @@ class RemoteLogBrowser:
         self.connect_btn.config(state=tk.DISABLED, text=tr("连接中..."))
         self._set_conn_status(tr("正在连接..."), COLOR_WARNING)
 
+        cli = self.runtime_selector.command()
+
         def work():
             ssh = SSHManager()
+            ssh.container_cli = cli
             ok, msg = ssh.connect(host, port, user, password, key_path)
 
             def done():
@@ -376,7 +382,7 @@ class RemoteLogBrowser:
             # docker logs 模式无需选择文件
             self.file_list.config(state=tk.DISABLED)
             self.file_lbl.config(
-                text=tr("当前文件: docker logs 输出 (无需选择文件)"),
+                text=tr("当前文件: 容器日志输出 (无需选择文件)"),
                                  fg=COLOR_TEXT)
             self._set_entries([])
         else:
@@ -404,7 +410,7 @@ class RemoteLogBrowser:
 
         def work():
             code, out, err = ssh.execute(
-                "docker ps --format '{{.Names}}|{{.Status}}|{{.Image}}'", timeout=30)
+                f"{ssh.container_cli} ps --format '{{{{.Names}}}}|{{{{.Status}}}}|{{{{.Image}}}}'", timeout=30)
 
             def done():
                 if code != 0:
@@ -462,7 +468,7 @@ class RemoteLogBrowser:
             try:
                 if self._source_mode() == "container":
                     container = self.container_var.get()
-                    cmd = f"docker exec {_q(container)} ls -la {_q(path)}"
+                    cmd = f"{ssh.container_cli} exec {_q(container)} ls -la {_q(path)}"
                     code, out, err = ssh.execute(cmd, timeout=30)
                     if code != 0:
                         msg = err.strip() or out.strip() or f"exit={code}"
@@ -589,14 +595,14 @@ class RemoteLogBrowser:
             container = self.container_var.get()
             if not container:
                 return None
-            return f"docker logs {_q(container)} 2>&1 | {grep}"
+            return f"{self._active_ssh().container_cli} logs {_q(container)} 2>&1 | {grep}"
         if not self.current_file:
             return None
         if mode == "container":
             container = self.container_var.get()
             if not container:
                 return None
-            return f"docker exec {_q(container)} {grep} {_q(self.current_file)}"
+            return f"{self._active_ssh().container_cli} exec {_q(container)} {grep} {_q(self.current_file)}"
         return f"{grep} {_q(self.current_file)}"
 
     def _view_command(self) -> Optional[str]:
@@ -605,14 +611,14 @@ class RemoteLogBrowser:
             container = self.container_var.get()
             if not container:
                 return None
-            return f"docker logs --tail {VIEW_DOCKER_LOGS_LINES} {_q(container)} 2>&1"
+            return f"{self._active_ssh().container_cli} logs --tail {VIEW_DOCKER_LOGS_LINES} {_q(container)} 2>&1"
         if not self.current_file:
             return None
         if mode == "container":
             container = self.container_var.get()
             if not container:
                 return None
-            return (f"docker exec {_q(container)} "
+            return (f"{self._active_ssh().container_cli} exec {_q(container)} "
                     f"tail -c {VIEW_TAIL_BYTES} {_q(self.current_file)}")
         return f"tail -c {VIEW_TAIL_BYTES} {_q(self.current_file)}"
 
@@ -791,7 +797,7 @@ class RemoteLogBrowser:
                  font=("Consolas", 8), anchor=tk.W).pack(fill=tk.X, padx=10)
         tail_note = trf(
             "已加载内容: {chars} 字符 "
-            "(文件取尾部 {file_mb}MB, docker logs 取尾部 {docker_lines} 行)",
+            "(文件取尾部 {file_mb}MB, 容器日志取尾部 {docker_lines} 行)",
             chars=len(content),
             file_mb=VIEW_TAIL_BYTES // 1024 // 1024,
             docker_lines=VIEW_DOCKER_LOGS_LINES)

@@ -301,6 +301,7 @@ class ExecutionTargetDisplayTests(unittest.TestCase):
     def _fake_ssh(self, host, port=22, user="root"):
         ssh = mock.Mock()
         ssh.connected = True
+        ssh.container_cli = "docker"
         ssh.host = host
         ssh.port = port
         ssh.username = user
@@ -336,7 +337,7 @@ class ExecutionTargetDisplayTests(unittest.TestCase):
     def test_switching_execution_host_discards_previous_cache(self):
         app = self.app
         # 模拟旧执行机上的部署/配置/日志状态
-        app._connected_identity = ("10.0.0.1", 22, "root")
+        app._connected_identity = ("10.0.0.1", 22, "root", "docker")
         app.ssh = self._fake_ssh("10.0.0.1")
         docker = mock.Mock()
         docker.container_name = "aisbench-test-old"
@@ -359,7 +360,7 @@ class ExecutionTargetDisplayTests(unittest.TestCase):
             with mock.patch.object(app, "_start_residual_scan"):
                 app._on_connect_result(True, "连接成功: 10.0.0.2:22")
 
-        self.assertEqual(app._connected_identity, ("10.0.0.2", 22, "root"))
+        self.assertEqual(app._connected_identity, ("10.0.0.2", 22, "root", "docker"))
         self.assertIsNone(app.docker)
         self.assertIsNone(app.config_mgr)
         self.assertFalse(app.deployed)
@@ -375,7 +376,7 @@ class ExecutionTargetDisplayTests(unittest.TestCase):
 
     def test_reconnect_same_host_keeps_cache(self):
         app = self.app
-        app._connected_identity = ("10.0.0.1", 22, "root")
+        app._connected_identity = ("10.0.0.1", 22, "root", "docker")
         app.ssh = self._fake_ssh("10.0.0.1")
         docker = mock.Mock()
         docker.container_name = "aisbench-test-same"

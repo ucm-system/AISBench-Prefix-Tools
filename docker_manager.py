@@ -40,18 +40,16 @@ class DockerManager:
 
     def __init__(self, ssh: SSHManager):
         self.ssh = ssh
+        self.cli = getattr(ssh, "container_cli", "docker")
         self.container_name: Optional[str] = None
         self.image_name: Optional[str] = None
         self.code_mount_path = "/benchmark/ais_bench/aisbench_auto_tools_prefix-main"
         self.code_host_path = ""
         self.remote_work_base = "/tmp/AISBench_Prefix_Tools"
 
-    def check_docker_installed(self) -> Tuple[bool, str]:
-        """检查Docker是否安装"""
-        code, out, err = self.ssh.execute("docker --version 2>&1")
-        if code == 0:
-            return True, out.strip()
-        return False, trf("Docker未安装或不在PATH中: {error}", error=err)
+    def check_runtime(self) -> Tuple[bool, str]:
+        code, out, err = self.ssh.execute(f"{self.cli} ps -q", timeout=30)
+        return code == 0, self.cli if code == 0 else (err or out or self.cli).strip()
 
     def work_dir_exists(self) -> bool:
         """检查远程工作目录是否已存在"""
@@ -111,11 +109,8 @@ class DockerManager:
 
     def image_exists(self, image_name: str) -> bool:
         """检查远程是否已存在指定镜像"""
-        # 精确匹配 Repository:Tag
-        code, out, _ = self.ssh.execute(
-            f"docker images --format '{{{{.Repository}}}}:{{{{.Tag}}}}' | grep -ix '{image_name}'"
-        )
-        return bool(out.strip())
+        code, _, _ = self.ssh.execute(f"{self.cli} image inspect {shlex.quote(image_name)} >/dev/null")
+        return code == 0
 
     def list_images(self) -> List[dict]:
         """列出执行机上已存在的Docker镜像
@@ -123,9 +118,9 @@ class DockerManager:
         返回 [{"name": "repository:tag", "id": "...", "created": "...", "size": "..."}]
         只返回可被用户直接选择的带名称镜像；无名镜像无法稳定判断是否为 AISBench。
         """
-        code, out, err = self.ssh.execute("docker image ls --format '{{json .}}'")
+        code, out, err = self.ssh.execute(f"{self.cli} image ls --format '{{{{json .}}}}'")
         if code != 0:
-            message = err.strip() or out.strip() or f"docker image ls 失败 (exit_code={code})"
+            message = err.strip() or out.strip() or f"{self.cli} image ls 失败 (exit_code={code})"
             raise RuntimeError(message)
 
         images = []
@@ -137,7 +132,7 @@ class DockerManager:
             repository = str(item.get("Repository", "")).strip()
             tag = str(item.get("Tag", "")).strip()
             name = f"{repository}:{tag}" if tag else repository
-            if not name or name.startswith("<none>"):
+            if not repository or repository == "<none>" or tag == "<none>":
                 continue
             images.append({
                 "name": name,
@@ -148,49 +143,28 @@ class DockerManager:
         return images
 
     def load_image(self, remote_tar_path: str,
-                   callback: Callable[[str], None] = None) -> Tuple[bool, str]:
-        """
-        从tar包加载Docker镜像
-        返回 (success, image_name)
-        """
+                   callback: Callable[[str], None] = None,
+                   expected_image: Optional[str] = None) -> Tuple[bool, str]:
+        cmd = f"{self.cli} load -i {shlex.quote(remote_tar_path)}"
+        output = []
+
+        def on_output(chunk):
+            output.append(chunk)
+            if callback:
+                callback(chunk)
+
         if callback:
-            callback(trf("正在加载镜像: docker load -i {path}\n", path=remote_tar_path))
+            callback(cmd + "\n")
+        status = self.ssh.execute_with_callback(cmd, on_output, timeout=600)
+        if status:
+            return False, trf("镜像加载失败 (exit_code={code})", code=status)
 
-        cmd = f"docker load -i {remote_tar_path}"
-        exit_code = self.ssh.execute_with_callback(cmd, callback, timeout=600)
-
-        if exit_code != 0:
-            if callback:
-                callback(trf("\n镜像加载失败 (exit_code={code})\n", code=exit_code))
-            return False, ""
-
-        # 从输出中解析镜像名称
-        code, out, err = self.ssh.execute(f"docker load -i {remote_tar_path} 2>&1 | tail -5")
-        combined = out + err
-
-        # 尝试匹配 "Loaded image: xxx" 或 "Loaded image ID: xxx"
-        patterns = [
-            r"Loaded image:\s*(\S+)",
-            r"Loaded image ID:\s*(\S+)",
-            r"Loaded image:\s*(.+)",
-        ]
-
-        image_name = None
-        for pattern in patterns:
-            match = re.search(pattern, combined)
-            if match:
-                image_name = match.group(1).strip()
-                break
-
-        if not image_name:
-            # 列出所有镜像，取最新加载的
-            code, out, err = self.ssh.execute(
-                "docker images --format '{{.Repository}}:{{.Tag}} {{.CreatedSince}}' | head -20"
-            )
-            if callback:
-                callback(trf("\n可用镜像列表:\n{images}\n", images=out))
-            return False, tr("无法自动识别镜像名称，请手动指定")
-
+        image_name = expected_image
+        if not image_name or not self.image_exists(image_name):
+            match = re.search(r"Loaded image(?: ID)?:\s*(\S+)", "".join(output))
+            if not match or not self.image_exists(match.group(1)):
+                return False, tr("无法自动识别镜像名称，请手动指定")
+            image_name = match.group(1)
         self.image_name = image_name
         if callback:
             callback(trf("\n识别到镜像: {image}\n", image=image_name))
@@ -216,17 +190,17 @@ class DockerManager:
     def container_exists(self, name: str) -> bool:
         """检查容器是否存在"""
         code, out, _ = self.ssh.execute(
-            f"docker ps -a --filter 'name=^{name}$' --format '{{{{.Names}}}}'"
+            f"{self.cli} ps -a --filter 'name=^{name}$' --format '{{{{.Names}}}}'"
         )
-        return name in out
+        return code == 0 and name in out.splitlines()
 
     def remove_container(self, name: str, callback: Callable[[str], None] = None) -> bool:
         """停止并删除容器"""
         if callback:
             callback(trf("停止并删除容器: {container}\n", container=name))
-        self.ssh.execute(f"docker stop {name} 2>/dev/null")
-        self.ssh.execute(f"docker rm {name} 2>/dev/null")
-        return True
+        self.ssh.execute(f"{self.cli} stop {shlex.quote(name)} 2>/dev/null")
+        code, _, _ = self.ssh.execute(f"{self.cli} rm {shlex.quote(name)}")
+        return code == 0
 
     def create_container(self, image_name: str, model_path: str,
                          container_name: str = None,
@@ -244,14 +218,17 @@ class DockerManager:
                              container=container_name))
             self.remove_container(container_name)
 
+        # Older nerdctl versions reject -i together with -d.
+        run_flags, process = ("-itd", "python3") if self.cli == "docker" else (
+            "-d", "python3 -c " + shlex.quote("import threading; threading.Event().wait()"))
         cmd = (
-            f"docker run -itd "
+            f"{self.cli} run {run_flags} "
             f"--name {container_name} "
             f"--shm-size=1g "
             f"--net=host "
             f"--label {self.MANAGED_LABEL} "
-            f"-v {model_path}:{model_path} "
-            f"{image_name} python3"
+            f"-v {shlex.quote(model_path + ':' + model_path)} "
+            f"{shlex.quote(image_name)} {process}"
         )
 
         if callback:
@@ -265,7 +242,7 @@ class DockerManager:
         # 验证容器是否运行
         time.sleep(2)
         code, out, _ = self.ssh.execute(
-            f"docker ps --filter 'name=^{container_name}$' --format '{{{{.Status}}}}'"
+            f"{self.cli} ps --filter 'name=^{container_name}$' --format '{{{{.Status}}}}'"
         )
         if "Up" in out:
             self.container_name = container_name
@@ -285,9 +262,9 @@ class DockerManager:
         include_test_state=True 时逐个读取容器内测试状态标记,
         并附加 test_state(原始值) 与 test_state_label(本地化展示文本) 字段。
         """
-        code, out, err = self.ssh.execute("docker ps -a --format '{{json .}}'")
+        code, out, err = self.ssh.execute(f"{self.cli} ps -a --format '{{{{json .}}}}'")
         if code != 0:
-            message = err.strip() or out.strip() or f"docker ps 失败 (exit_code={code})"
+            message = err.strip() or out.strip() or f"{self.cli} ps 失败 (exit_code={code})"
             raise RuntimeError(message)
 
         containers = []
@@ -308,7 +285,7 @@ class DockerManager:
                 "id": str(item.get("ID", "")).strip(),
                 "image": str(item.get("Image", "")).strip(),
                 "status": str(item.get("Status", "")).strip(),
-                "created": str(item.get("RunningFor", "")).strip(),
+                "created": str(item.get("RunningFor") or item.get("CreatedAt", "")).strip(),
             })
         containers.sort(key=lambda c: c["name"])
         if include_test_state:
@@ -331,7 +308,7 @@ class DockerManager:
             return False
         path = self.test_state_path()
         inner = f"printf '%s' {shlex.quote(state)} > {shlex.quote(path)}"
-        cmd = f"docker exec {name} sh -c {shlex.quote(inner)}"
+        cmd = f"{self.cli} exec {name} sh -c {shlex.quote(inner)}"
         code, _, _ = self.ssh.execute(cmd, timeout=30)
         if code == 0 and callback:
             callback(trf("  ✓ 测试状态标记: {state}\n",
@@ -350,11 +327,11 @@ class DockerManager:
             return None
         path = self.test_state_path()
         inner = f"cat {shlex.quote(path)} 2>/dev/null"
-        cmd = f"docker exec {name} sh -c {shlex.quote(inner)}"
+        cmd = f"{self.cli} exec {name} sh -c {shlex.quote(inner)}"
         code, out, _ = self.ssh.execute(cmd, timeout=30)
         if code != 0:
             temp_path = f"/tmp/aisbench_state_{name}"
-            cp_cmd = f"docker cp {name}:{path} {temp_path}"
+            cp_cmd = f"{self.cli} cp {name}:{path} {temp_path}"
             cp_code, _, _ = self.ssh.execute(cp_cmd, timeout=60)
             if cp_code != 0:
                 return None
@@ -376,19 +353,19 @@ class DockerManager:
         if callback:
             callback(trf("容器内创建工作区: {path}\n", path=parent_dir))
         code, _, _ = self.ssh.execute(
-            f"docker exec {self.container_name} mkdir -p {parent_dir}"
+            f"{self.cli} exec {self.container_name} mkdir -p {parent_dir}"
         )
         if code != 0:
             return False, tr("容器内创建工作区失败")
 
         if callback:
             callback(
-                trf("导入测试代码到容器: docker cp {source}/. {container}:{destination}\n",
-                    source=host_code_path, container=self.container_name,
+                trf("导入测试代码到容器: {cli} cp {source}/. {container}:{destination}\n",
+                    cli=self.cli, source=host_code_path, container=self.container_name,
                     destination=self.code_mount_path)
             )
         cmd = (
-            f"docker cp {host_code_path}/. "
+            f"{self.cli} cp {shlex.quote(host_code_path)}/. "
             f"{self.container_name}:{self.code_mount_path}"
         )
         exit_code = self.ssh.execute_with_callback(cmd, callback, timeout=300)
@@ -397,8 +374,8 @@ class DockerManager:
 
         # 验证代码目录已就绪
         code, out, _ = self.ssh.execute(
-            f"docker exec {self.container_name} test -d {self.code_mount_path} "
-            f"&& docker exec {self.container_name} ls {self.code_mount_path}"
+            f"{self.cli} exec {self.container_name} test -d {self.code_mount_path} "
+            f"&& {self.cli} exec {self.container_name} ls {self.code_mount_path}"
         )
         if code != 0 or not out.strip():
             return False, tr("代码导入后校验失败")
@@ -528,7 +505,7 @@ class DockerManager:
                 callback(tr("错误: 容器未创建\n"))
             return -1
 
-        cmd = f"docker exec -w {self.code_mount_path} {self.container_name} {command}"
+        cmd = f"{self.cli} exec -w {self.code_mount_path} {self.container_name} {command}"
         return self.ssh.execute_with_callback(cmd, callback, timeout=timeout)
 
     def container_is_running(self) -> bool:
@@ -536,7 +513,7 @@ class DockerManager:
         if not self.container_name:
             return False
         code, out, _ = self.ssh.execute(
-            f"docker ps --filter 'name=^{self.container_name}$' --format '{{{{.Status}}}}'"
+            f"{self.cli} ps --filter 'name=^{self.container_name}$' --format '{{{{.Status}}}}'"
         )
         return "Up" in out
 
@@ -547,7 +524,7 @@ class DockerManager:
             return info
 
         code, out, _ = self.ssh.execute(
-            f"docker ps -a --filter 'name=^{self.container_name}$' "
+            f"{self.cli} ps -a --filter 'name=^{self.container_name}$' "
             f"--format '{{{{.Names}}}}|{{{{.Image}}}}|{{{{.Status}}}}|{{{{.CreatedAt}}}}'"
         )
         if out.strip():
@@ -563,7 +540,7 @@ class DockerManager:
         """从容器复制文件到宿主机"""
         if not self.container_name:
             return False
-        cmd = f"docker cp {self.container_name}:{container_path} {host_path}"
+        cmd = f"{self.cli} cp {self.container_name}:{container_path} {host_path}"
         code, _, _ = self.ssh.execute(cmd, timeout=120)
         return code == 0
 
@@ -578,7 +555,7 @@ class DockerManager:
             f"printf '%s' {shlex.quote(payload)} | base64 -d "
             f"> {shlex.quote(container_path)}"
         )
-        cmd = f"docker exec {self.container_name} sh -c {shlex.quote(inner)}"
+        cmd = f"{self.cli} exec {self.container_name} sh -c {shlex.quote(inner)}"
         code, _, _ = self.ssh.execute(cmd, timeout=60)
         return code == 0
 
@@ -587,7 +564,7 @@ class DockerManager:
         if not self.container_name:
             return None
         inner = f"base64 {shlex.quote(container_path)}"
-        cmd = f"docker exec {self.container_name} sh -c {shlex.quote(inner)}"
+        cmd = f"{self.cli} exec {self.container_name} sh -c {shlex.quote(inner)}"
         code, out, _ = self.ssh.execute(cmd, timeout=60)
         if code != 0:
             return None
@@ -600,7 +577,7 @@ class DockerManager:
         """检查容器内文件/目录是否存在"""
         if not self.container_name:
             return False
-        cmd = f"docker exec {self.container_name} test -e {container_path}"
+        cmd = f"{self.cli} exec {self.container_name} test -e {container_path}"
         code, _, _ = self.ssh.execute(cmd, timeout=30)
         return code == 0
 
@@ -608,7 +585,7 @@ class DockerManager:
         """删除容器内文件(容错处理)"""
         if not self.container_name:
             return False
-        cmd = f"docker exec {self.container_name} rm -f {container_path}"
+        cmd = f"{self.cli} exec {self.container_name} rm -f {container_path}"
         code, _, _ = self.ssh.execute(cmd, timeout=30)
         return code == 0
 
@@ -631,7 +608,7 @@ class DockerManager:
         if not self.write_file_in_container(container_path, script_content):
             return ""
         self.ssh.execute(
-            f"docker exec {self.container_name} chmod +x {container_path}",
+            f"{self.cli} exec {self.container_name} chmod +x {container_path}",
             timeout=30,
         )
         return container_path
@@ -644,7 +621,7 @@ class DockerManager:
         在容器内运行测试脚本（bash <script>）
         """
         container_script = f"{self.code_mount_path}/{script_name}"
-        cmd = f"docker exec -w {self.code_mount_path} {self.container_name} bash {container_script}"
+        cmd = f"{self.cli} exec -w {self.code_mount_path} {self.container_name} bash {container_script}"
         return self.ssh.execute_with_callback(
             cmd, callback, timeout=timeout, stop_event=stop_event)
 
@@ -670,7 +647,7 @@ class DockerManager:
             'exit 0\n'
         )
         cmd = (
-            f"docker exec {self.container_name} sh -c {shlex.quote(inner)}"
+            f"{self.cli} exec {self.container_name} sh -c {shlex.quote(inner)}"
         )
         code, _, _ = self.ssh.execute(cmd, timeout=15)
         return code == 0
@@ -684,7 +661,7 @@ class DockerManager:
             f"ls -1dt {shlex.quote(self.code_mount_path)}/test_logs_* "
             f"2>/dev/null | head -1"
         )
-        cmd = f"docker exec {self.container_name} sh -c {shlex.quote(inner)}"
+        cmd = f"{self.cli} exec {self.container_name} sh -c {shlex.quote(inner)}"
         code, out, _ = self.ssh.execute(cmd, timeout=60)
         result = out.strip().rstrip('/')
         if result:
@@ -707,7 +684,7 @@ class DockerManager:
 
         # 列出容器内日志文件
         inner = f"ls -1 {shlex.quote(container_log_dir)} 2>/dev/null"
-        cmd = f"docker exec {self.container_name} sh -c {shlex.quote(inner)}"
+        cmd = f"{self.cli} exec {self.container_name} sh -c {shlex.quote(inner)}"
         code, out, _ = self.ssh.execute(cmd, timeout=60)
         log_files = sorted(
             name for name in out.split() if name.endswith('.log')

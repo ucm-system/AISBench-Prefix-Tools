@@ -72,6 +72,14 @@ build_exe.bat
 
 ## 使用流程（5 步向导）
 
+### containerd 执行机
+
+在步骤 1 的「容器运行时」选择 `containerd (nerdctl)`，再连接执行机。执行机需要安装 nerdctl，SSH 用户需能通过它访问 containerd。Docker 执行机沿用默认的 `Docker`。
+
+- **Socket** 填执行机实际的 containerd socket 路径。**Namespace** 填存放 AISBench 镜像、运行测试容器的 containerd namespace。留空时分别使用远端 nerdctl 自身的配置。
+- 例如 Socket 为 `/run/containerd/containerd.sock`、Namespace 为 `aisbench` 时，可以用同一 SSH 账号执行 `nerdctl --address /run/containerd/containerd.sock --namespace aisbench images` 核对步骤 2 的镜像列表。也可在步骤 2 上传镜像 tar。
+- 修改运行时、Socket 或 Namespace 后重新测试连接。日志工具默认沿用当前执行机设置，连接「其他服务器」时可另选。此模式通过 SSH 在节点上创建独立的 benchmark 容器；推理服务地址仍在步骤 3 设置。
+
 ### 步骤 1：SSH 连接执行机
 
 | 字段 | 说明 | 示例 |

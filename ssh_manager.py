@@ -18,6 +18,7 @@ class SSHManager:
         self.client: Optional[paramiko.SSHClient] = None
         self.sftp: Optional[paramiko.SFTPClient] = None
         self.host = ""
+        self.container_cli = "docker"
         self.port = 22
         self.username = ""
         self._connected = False

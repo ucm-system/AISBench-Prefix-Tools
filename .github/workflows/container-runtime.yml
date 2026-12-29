@@ -1,0 +1,37 @@
+name: Container runtime smoke test
+on:
+  push:
+    branches: [feature/containerd-runtime]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Python and test image
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-paramiko python3-tk
+          docker pull python:3.12-alpine
+          docker save python:3.12-alpine -o /tmp/aisbench-image.tar
+      - name: Install nerdctl client
+        run: |
+          asset="nerdctl-${VERSION}-linux-amd64.tar.gz"
+          gh release download "v${VERSION}" --repo containerd/nerdctl --pattern "$asset"
+          echo "95ca9df6e7f87f0ead6408a4394078bc15df10ac3c7dee694ff09fd36a8ea343  $asset" | sha256sum -c -
+          tar xzf "$asset" nerdctl
+          sudo install nerdctl /usr/local/bin/nerdctl
+        env:
+          VERSION: 2.4.5
+          GH_TOKEN: ${{ github.token }}
+      - name: Exercise Docker and containerd lifecycles
+        run: |
+          for backend in docker nerdctl; do
+            sudo env AISBENCH_SMOKE_BACKEND="$backend" AISBENCH_SMOKE_SOCKET=/run/containerd/containerd.sock AISBENCH_SMOKE_IMAGE_TAR=/tmp/aisbench-image.tar \
+              /usr/bin/python3 -m unittest discover -s tests -p test_runtime_smoke.py -v
+          done

@@ -23,6 +23,7 @@ from tkinter import ttk, filedialog, messagebox, scrolledtext
 from datetime import datetime
 from typing import Optional, Callable, Tuple, List
 
+from runtime_selector import RuntimeSelector
 from ssh_manager import SSHManager
 from docker_manager import DockerManager, describe_test_state
 from config_manager import ConfigManager
@@ -895,6 +896,10 @@ class WizardApp:
         LocalizedButton(key_frame, text="浏览...", command=self._browse_key_file,
                 font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(4, 0))
 
+        self._grid_field_label(form, "容器运行时", row=5, required=False)
+        self.runtime_selector = RuntimeSelector(form, self.conn_vars, COLOR_CARD)
+        self.runtime_selector.grid(row=5, column=1, padx=16, pady=6, sticky=tk.W)
+
         # 连接按钮
         btn_frame = tk.Frame(frame, bg=COLOR_BG)
         btn_frame.pack(fill=tk.X, pady=12)
@@ -934,6 +939,8 @@ class WizardApp:
         self.connect_btn.config(state=tk.DISABLED, text="连接中...")
         self.conn_status_lbl.config(text="正在连接...", fg=COLOR_WARNING)
 
+        cli = self.runtime_selector.command()
+
         def _do_connect():
             # 切换执行机时先断开旧会话, 避免旧连接残留
             if getattr(self.ssh, "connected", False):
@@ -946,6 +953,8 @@ class WizardApp:
                     except Exception:
                         pass
             ok, msg = self.ssh.connect(host, port, user, password, key_path)
+            if ok:
+                self.ssh.container_cli = cli
             self.root.after(0, lambda: self._on_connect_result(ok, msg))
 
         threading.Thread(target=_do_connect, daemon=True).start()
@@ -955,7 +964,7 @@ class WizardApp:
         if ok:
             identity = (getattr(self.ssh, "host", ""),
                         getattr(self.ssh, "port", 22),
-                        getattr(self.ssh, "username", ""))
+                        getattr(self.ssh, "username", ""), self.ssh.container_cli)
             previous = getattr(self, "_connected_identity", None)
             switched = previous is not None and identity != previous
             if switched:
@@ -1291,7 +1300,7 @@ class WizardApp:
             self.image_source_var.set("upload")
             self._on_image_source_change()
             self.image_list_status.config(
-                text=trf("查询失败: {error}。可先上传tar包，部署时会检查Docker。", error=e),
+                text=trf("查询失败: {error}。可先上传tar包，部署时会检查容器运行时。", error=e),
                 fg=COLOR_ERROR)
             return
 
@@ -2134,8 +2143,8 @@ class WizardApp:
             self.docker.remote_work_base = work_dir
 
         # Step 1: 检查Docker
-        self._log_docker(tr("[1/5] 检查Docker环境...\n"))
-        ok, msg = self.docker.check_docker_installed()
+        self._log_docker(tr("[1/5] 检查容器运行时...\n"))
+        ok, msg = self.docker.check_runtime()
         if not ok:
             self._log_docker(trf("  ✗ {message}\n", message=tr(msg)))
             return
@@ -2159,7 +2168,7 @@ class WizardApp:
 
             image_name = selected_image
             self._log_docker(trf("  ✓ 复用执行机已有镜像: {image}\n", image=image_name))
-            self._log_docker(tr("  → 跳过镜像上传和docker load\n\n"))
+            self._log_docker(tr("  → 跳过镜像上传和镜像导入\n\n"))
             self.docker.image_name = image_name
         else:
             tar_name = os.path.basename(tar_path)
@@ -2171,14 +2180,14 @@ class WizardApp:
             if image_name and self.docker.image_exists(image_name):
                 # 镜像已存在，跳过上传和加载
                 self._log_docker(trf("  ✓ 镜像已存在: {image}\n", image=image_name))
-                self._log_docker(tr("  → 跳过上传和docker load\n\n"))
+                self._log_docker(tr("  → 跳过上传和镜像导入\n\n"))
                 self.docker.image_name = image_name
             else:
                 # 镜像不存在，需要上传和加载
                 if image_name:
                     self._log_docker(trf("  镜像 {image} 不存在，需要上传并加载\n", image=image_name))
                 else:
-                    self._log_docker(tr("  无法从tar包预读镜像名，将上传后由docker load识别\n"))
+                    self._log_docker(tr("  无法从tar包预读镜像名，将上传后在导入后识别\n"))
 
                 tar_size = os.path.getsize(tar_path)
                 self._log_docker(trf("  上传镜像tar包 ({size}MB)...\n", size=tar_size//1024//1024))
@@ -2199,9 +2208,9 @@ class WizardApp:
                 self._log_docker(tr("  ✓ 镜像上传完成\n"))
 
                 # Docker load
-                self._log_docker(tr("  加载Docker镜像...\n"))
+                self._log_docker(tr("  加载容器镜像...\n"))
                 ok, image_name = self.docker.load_image(
-                    self.remote_tar_path,
+                    self.remote_tar_path, expected_image=image_name,
                     callback=lambda t: self._log_docker(t)
                 )
                 if not ok:
@@ -3538,7 +3547,7 @@ class WizardApp:
             return False, "无法写入预检查脚本到容器内部"
 
         cmd = (
-            f"docker exec -w {self.docker.code_mount_path} {self.docker.container_name} "
+            f"{self.docker.cli} exec -w {self.docker.code_mount_path} {self.docker.container_name} "
             f"python3 _check_model_path.py"
         )
         code, out, err = self.ssh.execute(cmd)

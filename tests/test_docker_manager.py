@@ -7,6 +7,8 @@ from docker_manager import DockerManager, describe_test_state
 
 
 class FakeSSHManager:
+    container_cli = "docker"
+
     def __init__(self, output="", exit_code=0, error=""):
         self.output = output
         self.exit_code = exit_code
